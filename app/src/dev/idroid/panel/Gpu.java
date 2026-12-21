@@ -86,9 +86,9 @@ final class Gpu {
         }
 
         static DriverMode current(Context c) {
-            String saved = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF, AUTO.name());
+            String saved = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF, PANVK.name());
             try { return valueOf(saved); }
-            catch (IllegalArgumentException e) { return AUTO; }
+            catch (IllegalArgumentException e) { return PANVK; }
         }
 
         void save(Context c) {
@@ -631,7 +631,9 @@ final class Gpu {
             Collections.addAll(o,
                     "--env", "IDROID_VULKAN_DRIVER_NAME=" + PANVK,
                     "--env", "PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1",
+                    "--env", "PANVK_DEBUG=noafbc",
                     "--env", "MESA_VK_ENABLE_SUBMIT_THREAD=1",
+                    "--present-wait-ms", "500",
                     "--driver", libs);
         } else {
             Collections.addAll(o, "--env", "IDROID_VULKAN_DRIVER_NAME=" + TURNIP);
@@ -690,7 +692,7 @@ final class Gpu {
         b.environment().put("HOME", dir.getPath());
         b.environment().put("XDG_CACHE_HOME", new File(dir, ".cache").getPath());
         b.environment().put("MESA_SHADER_CACHE_DIR", mesaCache.getPath());
-        b.environment().put("MESA_SHADER_CACHE_MAX_SIZE", "512M");
+        b.environment().put("MESA_SHADER_CACHE_MAX_SIZE", "1G");
         if (small) b.environment().put("M2V_SMALL_FLOOR", "1");
         b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
         b.environment().put(ShaderPrecompile.ENV, ShaderPrecompile.dir(dir).getPath());
@@ -763,7 +765,7 @@ final class Gpu {
         }
         // Clamp vibrancy before blending into the 8-bit framebuffer (GuestFiles).
         // Otherwise the press highlight turns a light button and its glyph white together.
-        if (device.ios() && (a.probe == Probe.YES || a.probe == Probe.EXPERIMENTAL))
+        if ((device.ios() || device == Device.MAC) && (a.probe == Probe.YES || a.probe == Probe.EXPERIMENTAL))
             Collections.addAll(o, "--system-env", "CA_VIBRANT_CLAMP_LIMIT=1");
         String rbDisable = supportsRenderBoxGpu(a) ? "RB_DISABLE_GPU=0" : "RB_DISABLE_GPU=1";
         Collections.addAll(o, "--system-env", rbDisable,
@@ -792,6 +794,7 @@ final class Gpu {
         float allowed = allowedRate(c, device, a.small);
         int limit = RefreshMode.current(c).hz;
         if (limit > 0 && allowed > limit) allowed = limit;
+        if (a.driver == Driver.PANVK) allowed = 40.0f;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
         return o;
     }

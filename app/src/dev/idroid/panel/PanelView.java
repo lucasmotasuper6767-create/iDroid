@@ -1557,10 +1557,15 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             for (Display.Mode m : display.getSupportedModes()) {
                 if (m.getPhysicalWidth() != now.getPhysicalWidth() || m.getPhysicalHeight() != now.getPhysicalHeight())
                     continue;
-                boolean enough = m.getRefreshRate() > hz - 1, bestEnough = best != null && best.getRefreshRate() > hz - 1;
+                float r = m.getRefreshRate();
+                boolean enough = r > hz - 1;
+                boolean bestEnough = best != null && best.getRefreshRate() > hz - 1;
+                boolean exact = enough && Math.abs(r - Math.round(r / hz) * hz) < 1.0f;
+                boolean bestExact = bestEnough && Math.abs(best.getRefreshRate() - Math.round(best.getRefreshRate() / hz) * hz) < 1.0f;
                 if (best == null || (enough && !bestEnough)
-                        || (enough == bestEnough && (enough ? m.getRefreshRate() < best.getRefreshRate()
-                                                            : m.getRefreshRate() > best.getRefreshRate())))
+                        || (enough == bestEnough && exact && !bestExact)
+                        || (enough == bestEnough && exact == bestExact
+                                && (enough ? r < best.getRefreshRate() : r > best.getRefreshRate())))
                     best = m;
             }
             if (best == null) return;

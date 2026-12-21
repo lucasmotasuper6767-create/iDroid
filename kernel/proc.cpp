@@ -1740,9 +1740,7 @@ bool is_early_shed_appex(const char* path) {
   // not request them again after a kill, leaving a gray desktop; Wallpaper.appex
   // is the interactive System Settings Wallpaper pane. Give them the interactive
   // extension threshold even during a burst of widget launches.
-  if (gp.starts_with("/System/Library/ExtensionKit/Extensions/Wallpaper.appex/") ||
-      gp.starts_with("/System/Library/ExtensionKit/Extensions/WallpaperImageExtension.appex/") ||
-      gp.starts_with("/System/Library/ExtensionKit/Extensions/WallpaperAerialsExtension.appex/"))
+  if (gp.starts_with("/System/Library/ExtensionKit/Extensions/Wallpaper"))
     return false;
   const size_t slash = gp.rfind('/', appex);
   const std::string_view bundle =
@@ -1757,7 +1755,17 @@ ShedLevels shed_levels(long total_kb) {
   ShedLevels l{12, 12, 6};
   if (total_kb <= 0) return l;
   // Floors in bytes: with a MemTotal of 10 GB or more, 12% and 6% are already above them.
-  constexpr long kOndemandFloorKb = 1200L * 1024, kSevereFloorKb = 600L * 1024;
+  long kOndemandFloorKb = 1200L * 1024, kSevereFloorKb = 600L * 1024;
+  if (identity::mac()) {
+    // On A34 (5.6 GiB MemTotal), macOS steady-state MemAvailable sits at ~965-1400 MB.
+    // Keep widgets alive until 700 MB and interactive extensions/WebKit until 400 MB.
+    kOndemandFloorKb = 700L * 1024;
+    kSevereFloorKb = 400L * 1024;
+    l.ondemand_pct = std::max(12L, (kOndemandFloorKb * 100 + total_kb - 1) / total_kb);
+    l.severe_pct = std::max(6L, (kSevereFloorKb * 100 + total_kb - 1) / total_kb);
+    l.interactive_pct = l.severe_pct;
+    return l;
+  }
   l.ondemand_pct = std::max(l.ondemand_pct, (kOndemandFloorKb * 100 + total_kb - 1) / total_kb);
   // Kept under the interactive level, so a helper of the page in use goes after Share.appex.
   l.severe_pct = std::min(l.interactive_pct - 1,
@@ -1786,7 +1794,10 @@ int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free
   const ShedLevels levels = shed_levels(total_kb);
   if (pct < levels.severe_pct) return 16;
   if (pct < levels.ondemand_pct) return 8;
-  if (pct >= 35 || early_appex <= 16) return 0;
+  const bool mac = identity::mac();
+  const long max_pct = mac ? 30 : 35;
+  const int min_appex = mac ? 24 : 16;
+  if (pct >= max_pct || early_appex <= min_appex) return 0;
 
   // Above the low-memory threshold, shed only the excess. With 17 live
   // extensions and high swap use, one brings the count back to 16. A full
@@ -1876,7 +1887,7 @@ void shed_under_pressure() {
   // jetsam for them, so they go only with WebKit's helpers, at the severe level.
   if (identity::mac()) levels.interactive_pct = levels.severe_pct;
   int early_appex = 0;
-  if (pct >= levels.ondemand_pct && pct < 35) {
+  if (pct >= levels.ondemand_pct && pct < (identity::mac() ? 30 : 35)) {
     shm::Hold h(g->lock);
     for (const auto& p : g->procs) {
       if (!p.used || p.exited || p.host_pid <= 0 || p.pid == 1) continue;
@@ -1897,9 +1908,22 @@ void shed_under_pressure() {
   int n = 0;
   {
     shm::Hold h(g->lock);
+    const bool small_host_v = total_kb < 10L * 1024 * 1024;
     for (auto& p : g->procs) {
       if (!p.used || p.exited || p.host_pid <= 0 || p.pid == 1) continue;
-      const int tier = shed_tier(p.path, pct, levels);
+      int tier = shed_tier(p.path, pct, levels);
+      if (tier < 0 && small_host_v && pct < levels.interactive_pct &&
+          (p.task_role == 2 || p.task_role == 5 || p.task_role == 8) &&
+          !is_protected_daemon(p.path)) {
+        const std::string_view gp(p.path);
+        const bool is_mac_core =
+            gp.find("/System/Library/CoreServices/") != std::string_view::npos ||
+            gp.find("System Settings.app/") != std::string_view::npos ||
+            gp.find("Terminal.app/") != std::string_view::npos ||
+            gp.find("Safari.app/") != std::string_view::npos;
+        if (!is_mac_core && gp.find(".app/") != std::string_view::npos)
+          tier = 2;  // background user app: shed before Android LMK kills the whole VM
+      }
       if (tier < 0) continue;
       victims[n].pid = p.pid;
       victims[n].host = p.host_pid;
@@ -1914,7 +1938,7 @@ void shed_under_pressure() {
   static ShedHistory history;
   const bool severe = pct < levels.severe_pct;
   int killed = 0;
-  for (int tier = 0; tier <= 1 && killed < budget; ++tier) {
+  for (int tier = 0; tier <= 2 && killed < budget; ++tier) {
     for (int i = 0; i < n && killed < budget; ++i) {
       if (victims[i].tier != tier) continue;
       if (!history.may_shed(victims[i].path, now, severe)) continue;
@@ -4092,13 +4116,47 @@ bool may_access_role(const Proc& target) {
   return c.euid == 0 || c.ruid == 0 || c.euid == target.cred.euid || c.ruid == target.cred.euid;
 }
 
+namespace {
+bool is_compositor_or_shell(const char* path) {
+  if (!path || !*path) return false;
+  const std::string_view p(path);
+  const size_t slash = p.rfind('/');
+  const std::string_view base = slash == std::string_view::npos ? p : p.substr(slash + 1);
+  return base == "WindowServer" || base == "Dock" || base == "MenuBarAgent" ||
+         base == "ControlCenter" || base == "SpringBoard" || base == "backboardd" ||
+         base == "hidd";
+}
+
+void apply_role_nice(int32_t host_pid, int32_t role, bool protected_ui) {
+  if (host_pid <= 0) return;
+  int nice_val = 0;
+  if (protected_ui) {
+    nice_val = -4;  // keep compositor/shell ahead of guest apps, behind host -8
+  } else if (role == 1 || role == 9) {
+    nice_val = -4;  // FOREGROUND / USER_INIT
+  } else if (role == 2 || role == 5 || role == 8) {
+    nice_val = 10;  // BACKGROUND / THROTTLE / DARWINBG
+  } else if (role == 6) {
+    nice_val = 4;   // NONUI
+  }
+  setpriority(PRIO_PROCESS, static_cast<id_t>(host_pid), nice_val);
+}
+}  // namespace
+
 trap::Sys set_darwin_role(int32_t pid, int32_t darwin_role) {
   if (darwin_role < 0 || darwin_role >= kDarwinRoles) return trap::Sys::fail(d::EINVAL_);
-  shm::Hold h(g->lock);
-  Proc* p = pid ? by_pid(pid) : &self();
-  if (!p || p->exited) return trap::Sys::fail(d::ESRCH_);
-  if (!may_access_role(*p)) return trap::Sys::fail(d::EPERM_);
-  p->task_role = kRoleOfDarwinRole[darwin_role];
+  int32_t hpid = 0, role = kRoleOfDarwinRole[darwin_role];
+  bool ui = false;
+  {
+    shm::Hold h(g->lock);
+    Proc* p = pid ? by_pid(pid) : &self();
+    if (!p || p->exited) return trap::Sys::fail(d::ESRCH_);
+    if (!may_access_role(*p)) return trap::Sys::fail(d::EPERM_);
+    p->task_role = role;
+    hpid = p->host_pid;
+    ui = is_compositor_or_shell(p->path);
+  }
+  apply_role_nice(hpid, role, ui);
   return trap::Sys::ok();
 }
 
@@ -4119,10 +4177,17 @@ bool task_role_of_pid(int32_t pid, int32_t* role) {
 }
 
 bool set_task_role_of_pid(int32_t pid, int32_t role) {
-  shm::Hold h(g->lock);
-  Proc* p = by_pid(pid);
-  if (!p || p->exited) return false;
-  p->task_role = role;
+  int32_t hpid = 0;
+  bool ui = false;
+  {
+    shm::Hold h(g->lock);
+    Proc* p = by_pid(pid);
+    if (!p || p->exited) return false;
+    p->task_role = role;
+    hpid = p->host_pid;
+    ui = is_compositor_or_shell(p->path);
+  }
+  apply_role_nice(hpid, role, ui);
   return true;
 }
 

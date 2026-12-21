@@ -2649,6 +2649,32 @@ bool global_ipv6_unreachable(int fd, const sockaddr* sa) {
 }
 
 Sys connect_socket(int fd, Address& dst) {
+  // WebKit retries QUIC path migration indefinitely without NECP flow
+  // registrations. Keep the UDP/443 -> ENETUNREACH fallback scoped to WebKit
+  // Networking on both AF_INET and AF_INET6 across connect and connectx,
+  // preserving ordinary UDP connectivity and socket-family errors elsewhere.
+  const bool webkit = std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking");
+  const bool https = (dst.storage.ss_family == AF_INET &&
+                      reinterpret_cast<sockaddr_in*>(dst.ptr())->sin_port == htons(443)) ||
+                     (dst.storage.ss_family == AF_INET6 &&
+                      reinterpret_cast<sockaddr_in6*>(dst.ptr())->sin6_port == htons(443));
+  if (webkit && https && !lo_routed(dst)) {
+    int type = 0, domain = 0;
+    socklen_t length = sizeof type, dlen = sizeof domain;
+    if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) && type == SOCK_DGRAM &&
+        !getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &dlen)) {
+      bool family_ok = domain == dst.storage.ss_family;
+      if (!family_ok && domain == AF_INET6 && dst.storage.ss_family == AF_INET) {
+        int v6only = 1;
+        socklen_t vlen = sizeof v6only;
+        family_ok = !getsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, &vlen) && v6only == 0;
+      }
+      if (family_ok) {
+        kevent::socket_ready(fd);
+        return Sys::fail(d::err(ENETUNREACH));
+      }
+    }
+  }
   if (!lo_routed(dst) && global_ipv6_unreachable(fd, dst.ptr())) {
     kevent::socket_ready(fd);
     return Sys::fail(d::err(ENETUNREACH));
@@ -4497,16 +4523,6 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       Address dst, src;
       int e = dst.read(ep.dst, ep.dst_len);
       if (!e && dst.storage.ss_family == AF_INET && is_multipath_fd(fd)) map_ipv4(dst);
-      // WebKit retries QUIC path migration indefinitely without NECP flow
-      // registrations. Let its TCP candidate win before it starts migrating.
-      if (!e && dst.storage.ss_family == AF_INET &&
-          reinterpret_cast<sockaddr_in*>(dst.ptr())->sin_port == htons(443) &&
-          std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking")) {
-        int type;
-        socklen_t length = sizeof type;
-        if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) && type == SOCK_DGRAM)
-          e = d::err(ENETUNREACH);
-      }
       if (!e && ep.src) {
         e = src.read(ep.src, ep.src_len, true);
         if (!e && src.storage.ss_family == AF_INET && is_multipath_fd(fd)) map_ipv4(src);

@@ -238,9 +238,9 @@ enum Device {
         }
 
         static MacResolutionCap current(Context c) {
-            String saved = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF, AUTO.name());
+            String saved = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF, W1280.name());
             try { return valueOf(saved); }
-            catch (IllegalArgumentException e) { return AUTO; }
+            catch (IllegalArgumentException e) { return W1280; }
         }
 
         void save(Context c) {

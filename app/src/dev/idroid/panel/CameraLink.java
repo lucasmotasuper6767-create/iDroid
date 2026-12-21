@@ -298,6 +298,10 @@ final class CameraLink implements Closeable {
             w = 1920;
             h = 1080;
         }
+        // Cap preview/still stream to 720p on <=9 GB phones to prevent camera HAL spikes.
+        if (constrainedMemory(context))
+            return selectSize(sizes, Math.min(1280, Math.max(w, h)),
+                              Math.min(720, Math.min(w, h)));
         // Camera2 PREVIEW is bounded by the display and 1080p when paired with maximum YUV.
         return selectSize(sizes, Math.min(1920, Math.max(w, h)),
                           Math.min(1080, Math.min(w, h)));

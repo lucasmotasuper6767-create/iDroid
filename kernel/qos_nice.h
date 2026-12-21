@@ -30,7 +30,7 @@ enum : uint64_t {
 };
 // Deltas relative to base nice (0 on Android); host display/touch/audio stay at -8.
 inline constexpr int kNiceRealtime = -6, kNiceUserInteractive = -4, kNiceUserInitiated = -2;
-inline constexpr int kNiceDefault = 0, kNiceUtility = 2, kNiceBackground = 6;
+inline constexpr int kNiceDefault = 0, kNiceUtility = 4, kNiceBackground = 10;
 inline constexpr int kGuestNiceFloor = -7;
 inline constexpr int kMinRelpri = -15, kDarwinEinval = 22;
 inline constexpr int32_t kPolicyDarwinBg = 0x1000, kKernSuccess = 0, kKernInvalidArgument = 4;
