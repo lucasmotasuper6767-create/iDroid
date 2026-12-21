@@ -414,7 +414,7 @@ public class GpuDriverTest {
         checkVibrancy(Device.PHONE, system, true);
         checkVibrancy(Device.PAD, new Gpu.Attempt(Gpu.Driver.PANVK, true, false, Gpu.Probe.EXPERIMENTAL), true);
         checkVibrancy(Device.PHONE, new Gpu.Attempt(Gpu.Driver.SYSTEM, true, true, Gpu.Probe.APPS), false);
-        checkVibrancy(Device.MAC, system, false);
+        checkVibrancy(Device.MAC, system, true);
         checkVibrancy(Device.WATCH, system, false);
         // At 8 GB there is no memory warning. The CPU result alone keeps the notice.
         if (!Gpu.Probe.SERVICES.cpuRendering() || !Gpu.Probe.NO_HOST.cpuRendering()
