@@ -1715,6 +1715,22 @@ bool is_protected_daemon(const char* path) {
       "logind",               "loginwindow",         "coreaudiod",       "iconservicesd",
       "launchservicesd",      "coreservicesd",       "secinitd",         "coreauthd",
       "amfid",                "pboard",              "xpcproxy",
+      // Extra macOS daemons kept alive so opening Safari/apps never causes respawn storms.
+      "chronod",              "authd",               "airportd",         "secd",
+      "usernotificationsd",   "linkd",               "containermanagerd_system",
+      "ViewBridgeAuxiliary",  "imklaunchagent",      "audioaccessoryd",  "syspolicyd",
+      "mediaremoted",         "accountsd",           "CodeSigningHelper", "com.apple.CodeSigningHelper",
+      "logd_helper",          "dirhelper",           "smd",              "localizationswitcherd",
+      "replicatord",          "heard",               "networkserviceproxy",
+      "com.apple.Safari.SafeBrowsing.Service",       "fileproviderd",    "calaccessd",
+      "akd",                  "deleted",             "backgroundtaskmanagementd",
+      "assistantd",           "neagent",             "mobiletimerd",     "inputanalyticsd",
+      "intelligentroutingd",  "AppIntentsLiveEntityService", "generativeexperiencesd",
+      "donotdisturbd",        "followupd",           "adid",             "CMFSyncAgent",
+      "communicationtrustd",  "FeatureAccessAgent",  "GSSCred",          "pbs",
+      "com.apple.ColorSyncXPCAgent", "csnameddatad", "com.apple.audio.DriverHelper",
+      "CVMServer",            "MTLCompilerService",  "VTDecoderXPCService",
+      "com.apple.quicklook.ThumbnailsAgent",         "softwareupdated",  "com.apple.geod",
   };
   for (std::string_view k : kCore)
     if (base == k) return true;
@@ -1757,12 +1773,13 @@ ShedLevels shed_levels(long total_kb) {
   // Floors in bytes: with a MemTotal of 10 GB or more, 12% and 6% are already above them.
   long kOndemandFloorKb = 1200L * 1024, kSevereFloorKb = 600L * 1024;
   if (identity::mac()) {
-    // On A34 (5.6 GiB MemTotal), macOS steady-state MemAvailable sits at ~965-1400 MB.
-    // Keep widgets alive until 700 MB and interactive extensions/WebKit until 400 MB.
-    kOndemandFloorKb = 700L * 1024;
-    kSevereFloorKb = 400L * 1024;
-    l.ondemand_pct = std::max(12L, (kOndemandFloorKb * 100 + total_kb - 1) / total_kb);
-    l.severe_pct = std::max(6L, (kSevereFloorKb * 100 + total_kb - 1) / total_kb);
+    // On A34 (5.6 GiB MemTotal), Safari + WebContent bursts can briefly dip MemAvailable
+    // into 350-650 MB. Keep widgets alive down to 480 MB and only enter severe shedding
+    // at 180 MB (~level 3) so opening apps never kills Wallpaper or core daemons.
+    kOndemandFloorKb = 480L * 1024;
+    kSevereFloorKb = 180L * 1024;
+    l.ondemand_pct = std::max(8L, (kOndemandFloorKb * 100 + total_kb - 1) / total_kb);
+    l.severe_pct = std::max(3L, (kSevereFloorKb * 100 + total_kb - 1) / total_kb);
     l.interactive_pct = l.severe_pct;
     return l;
   }
@@ -1776,9 +1793,14 @@ ShedLevels shed_levels(long total_kb) {
 int shed_tier(const char* path, long pct, const ShedLevels& levels) {
   if (!path) return -1;
   const std::string_view gp(path);
+  if (identity::mac() &&
+      gp.starts_with("/System/Library/ExtensionKit/Extensions/Wallpaper"))
+    return -1;  // Never jetsam-kill macOS desktop wallpaper providers.
   if (gp.find(".appex/") != std::string_view::npos) {
-    if (is_webkit_helper(gp)) return pct < levels.severe_pct ? 1 : -1;
+    if (is_webkit_helper(gp)) return pct < (identity::mac() ? 2 : levels.severe_pct) ? 1 : -1;
     if (is_early_shed_appex(path)) return 0;  // on-demand: restarted when asked again
+    if (identity::mac() && gp.starts_with("/System/Library/ExtensionKit/Extensions/"))
+      return pct < 2 ? 1 : -1;  // Settings panes: emergency only
     return pct < levels.interactive_pct ? 0 : -1;
   }
   if (pct < levels.severe_pct && !is_protected_daemon(path) && gp.find(".app/") == std::string_view::npos &&
@@ -1792,9 +1814,9 @@ int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free
   if (total_kb <= 0) return 0;
   const long pct = avail_kb * 100 / total_kb;
   const ShedLevels levels = shed_levels(total_kb);
-  if (pct < levels.severe_pct) return 16;
-  if (pct < levels.ondemand_pct) return 8;
   const bool mac = identity::mac();
+  if (pct < levels.severe_pct) return mac ? 8 : 16;
+  if (pct < levels.ondemand_pct) return mac ? 4 : 8;
   const long max_pct = mac ? 30 : 35;
   const int min_appex = mac ? 24 : 16;
   if (pct >= max_pct || early_appex <= min_appex) return 0;
@@ -1936,7 +1958,7 @@ void shed_under_pressure() {
   // widget extension, PosterBoard the poster on screen): ShedHistory says how soon the same
   // path may go again. Recorded only after a successful kill.
   static ShedHistory history;
-  const bool severe = pct < levels.severe_pct;
+  const bool severe = identity::mac() ? (pct < 2) : (pct < levels.severe_pct);
   int killed = 0;
   for (int tier = 0; tier <= 2 && killed < budget; ++tier) {
     for (int i = 0; i < n && killed < budget; ++i) {

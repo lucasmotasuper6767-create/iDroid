@@ -53,7 +53,7 @@ index 66315fb982d7bfc2da65981a5da09b10ef89f47c..c3b3ac7280f253e0670a5eb020e54cdd
      /// Mesh draws refused because an object or mesh threadgroup was within Metal's maximum for its
      /// stage and past the state's on this device, which the stage's Vulkan limits hold
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index a8dcda7efd2f06dc816ae9b70bd3847a54c429f1..f849ecf388a5ad50625dc3cae292532890bcaab8 100644
+index b8b416d4c076e01d0c615ff95ca63b1f7505fe8f..0c9a988823182e2b5b8cf577fd2dd21ba44ac8ab 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
 @@ -3271,6 +3271,42 @@ impl RenderCommandEncoder {
